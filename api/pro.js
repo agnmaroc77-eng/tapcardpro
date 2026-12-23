@@ -1,6 +1,6 @@
 // POST /api/pro : l'espace du client Pro (statistiques, abonnés, envoi d'offres).
 import webpush from "web-push";
-import { handler, db, text, must, getCard, sha256, sameHash, siteOrigin, UserError } from "./_lib/server.js";
+import { handler, db, text, must, getCard, sha256, sameHash, siteOrigin, env, UserError } from "./_lib/server.js";
 import { isPro } from "../shared.js";
 
 const DAILY_LIMIT = 3;   // Protège les visiteurs : trop d'envois et ils bloquent tout.
@@ -47,7 +47,7 @@ async function overview(card) {
 }
 
 async function send(card, body, req) {
-  const { VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT } = process.env;
+  const [VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT] = ["VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY", "VAPID_SUBJECT"].map(env);
   if (!VAPID_PUBLIC_KEY || !VAPID_PRIVATE_KEY || !VAPID_SUBJECT) throw new UserError(503, "Les clés de notification (VAPID) manquent dans Vercel.");
 
   const title = text(body.title, 60), message = text(body.body, 300), url = text(body.url, 500);

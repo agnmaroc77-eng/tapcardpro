@@ -1,5 +1,5 @@
 // Inscription d'un visiteur aux offres d'une carte Pro.
-import { handler, db, text, must, getCard, UserError } from "./_lib/server.js";
+import { handler, db, text, must, getCard, env, UserError } from "./_lib/server.js";
 import { isPro, normalizePhone } from "../shared.js";
 
 // Services de notification des navigateurs. Tout autre serveur est refusé.
@@ -13,7 +13,7 @@ function validEndpoint(value) {
 }
 
 export default handler({
-  GET: async () => ({ publicKey: process.env.VAPID_PUBLIC_KEY || null }),
+  GET: async () => ({ publicKey: env("VAPID_PUBLIC_KEY") || null }),
 
   POST: async body => {
     const slug = text(body.slug, 200);
