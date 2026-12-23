@@ -48,10 +48,138 @@
     </div>
   </main>
 
-  <footer class="mt-6 text-xs text-slate-500 text-center">Propulsé par TAPCARD • version 2</footer>
+  <footer class="mt-6 text-xs text-slate-500 text-center">Propulsé par TAPCARD • version 3</footer>
 
   <script type="module">
-    import { PLATFORMS, linkUrl, normalizePhone, dialNumber, phoneKind, cardPhones, isPro, buildVCard } from '/shared.js';
+    // Fonctions utilisées à la fois par la page (index.html) et par le serveur (dossier api).
+
+    const PLATFORMS = {
+      instagram: { name: "Instagram", icon: "fa-brands fa-instagram", color: "text-pink-600", bg: "bg-pink-50", prefix: "https://instagram.com/", hint: "monpseudo" },
+      linkedin: { name: "LinkedIn", icon: "fa-brands fa-linkedin", color: "text-blue-700", bg: "bg-blue-50", prefix: "https://linkedin.com/in/", hint: "mon-profil" },
+      facebook: { name: "Facebook", icon: "fa-brands fa-facebook", color: "text-blue-800", bg: "bg-indigo-50", prefix: "https://facebook.com/", hint: "mapage" },
+      tiktok: { name: "TikTok", icon: "fa-brands fa-tiktok", color: "text-slate-900", bg: "bg-slate-100", prefix: "https://tiktok.com/@", hint: "monpseudo" },
+      youtube: { name: "YouTube", icon: "fa-brands fa-youtube", color: "text-red-600", bg: "bg-red-50", prefix: "https://youtube.com/", hint: "machaine" },
+      gmail: { name: "Email", icon: "fa-solid fa-envelope", color: "text-red-600", bg: "bg-red-50", prefix: "mailto:", hint: "nom@gmail.com" },
+      location: { name: "Localisation", icon: "fa-solid fa-location-dot", color: "text-orange-600", bg: "bg-orange-50", prefix: "", hint: "Lien Google Maps ou adresse" },
+      website: { name: "Site web", icon: "fa-solid fa-globe", color: "text-emerald-600", bg: "bg-emerald-50", prefix: "https://", hint: "www.monsite.com" },
+      other: { name: "Autre lien", icon: "fa-solid fa-link", color: "text-slate-600", bg: "bg-slate-50", prefix: "https://", hint: "www.exemple.com" }
+    };
+
+    const DOMAIN_START = /^(www\.|m\.)?(instagram|linkedin|facebook|fb|tiktok|youtube|youtu)\.(com|be|me)\b/i;
+
+    /** Transforme ce que l'admin a tapé (pseudo, adresse, lien) en lien complet. */
+    function linkUrl(link) {
+      const raw = String(link?.url || "").trim();
+      if (!raw) return "";
+      if (/^https?:\/\//i.test(raw)) return raw;
+      const platform = link.platform;
+      if (platform === "gmail") return "mailto:" + raw.replace(/^mailto:/i, "");
+      if (platform === "location") {
+        return /^(maps\.|goo\.gl|www\.|google\.)\S+$/i.test(raw)
+          ? "https://" + raw
+          : "https://www.google.com/maps/search/?api=1&query=" + encodeURIComponent(raw);
+      }
+      if (DOMAIN_START.test(raw)) return "https://" + raw;
+      const prefix = PLATFORMS[platform]?.prefix || "https://";
+      return prefix + encodeURI(raw.replace(/^@/, ""));
+    }
+
+    /** Numéro international sans "+". Un numéro local en 0… est considéré marocain. */
+    function normalizePhone(input) {
+      const text = String(input || "").trim();
+      let d = text.replace(/\D/g, "");
+      if (text.startsWith("+")) return d.replace(/^2120/, "212");
+      if (d.startsWith("00")) return d.slice(2).replace(/^2120/, "212");
+      if (d.startsWith("0")) return "212" + d.slice(1);
+      if (/^[5-7]\d{8}$/.test(d)) return "212" + d;
+      return d;
+    }
+
+    /** Numéro à composer : "+212…" quand le pays est clair, sinon tel que l'admin l'a tapé. */
+    function dialNumber(input) {
+      const text = String(input || "").trim(), intl = normalizePhone(text);
+      const clear = /^(\+|0)/.test(text) || intl.startsWith("212") || intl.length > 10;
+      return clear ? "+" + intl : text.replace(/[^\d*#]/g, "");
+    }
+
+    function phoneKind(type) {
+      const t = String(type || "").toLowerCase();
+      if (t.includes("whatsapp") || t === "wa") return "whatsapp";
+      if (t.includes("telegram")) return "telegram";
+      return "tel";
+    }
+
+    function cardPhones(card) {
+      const list = card?.links?.phones || (card?.phone ? [{ type: "Téléphone", number: card.phone }] : []);
+      return list.filter(p => p && String(p.number || "").trim());
+    }
+
+    /** L'offre Pro est-elle active aujourd'hui pour cette carte ? */
+    function isPro(card, today = new Date().toISOString().slice(0, 10)) {
+      const l = card?.links;
+      return Boolean(l?.pro) && (!l.pro_until || l.pro_until >= today);
+    }
+
+    // ─── Fiche contact ───
+    const vcEsc = v => String(v ?? "")
+      .replace(/\\/g, "\\\\").replace(/([,;])/g, "\\$1").replace(/\r?\n|\r/g, "\\n");
+    const oneLine = v => String(v ?? "").replace(/[\r\n]+/g, " ").trim();
+
+    const utf8 = new TextEncoder();
+
+    /** Le format vCard impose des lignes de 75 octets maximum, sans couper un caractère accentué ou arabe. */
+    function fold(line) {
+      const out = [];
+      let current = "", size = 0;
+      for (const ch of line) {
+        const n = utf8.encode(ch).length;
+        if (size + n > 74) { out.push(current); current = " "; size = 1; }
+        current += ch; size += n;
+      }
+      out.push(current);
+      return out.join("\r\n");
+    }
+
+    /** photo : { type: "JPEG" | "PNG", base64 } ou null */
+    function buildVCard(card, cardUrl, photo = null) {
+      const fullName = oneLine(card.full_name) || oneLine(card.company) || card.slug;
+      const parts = fullName.split(/\s+/);
+      const last = parts.length > 1 ? parts.pop() : "";
+      const lines = ["BEGIN:VCARD", "VERSION:3.0", `N:${vcEsc(last)};${vcEsc(parts.join(" "))};;;`, `FN:${vcEsc(fullName)}`];
+      if (card.company) lines.push(`ORG:${vcEsc(card.company)}`);
+      if (card.job_title) lines.push(`TITLE:${vcEsc(card.job_title)}`);
+
+      const links = [{ label: "Ma carte TAPCARD", url: cardUrl }];
+      const seen = new Set();
+      for (const p of cardPhones(card)) {
+        const intl = normalizePhone(p.number);
+        if (!intl) continue;
+        if (!seen.has(intl)) { lines.push(`TEL;TYPE=CELL,VOICE:${dialNumber(p.number)}`); seen.add(intl); }
+        const kind = phoneKind(p.type);
+        if (kind === "whatsapp") links.push({ label: "WhatsApp", url: `https://wa.me/${intl}` });
+        if (kind === "telegram") links.push({ label: "Telegram", url: `https://t.me/+${intl}` });
+      }
+
+      for (const l of card.links?.custom_links || []) {
+        const url = oneLine(linkUrl(l));
+        if (!url) continue;
+        if (l.platform === "gmail" && url.startsWith("mailto:")) {
+          lines.push(`EMAIL;TYPE=INTERNET:${vcEsc(url.slice(7))}`);
+          continue;
+        }
+        const base = PLATFORMS[l.platform]?.name || "Lien";
+        links.push({ label: l.customName ? `${base} - ${oneLine(l.customName)}` : base, url });
+      }
+
+      links.forEach((l, i) => {
+        lines.push(`item${i + 1}.URL:${l.url}`, `item${i + 1}.X-ABLabel:${vcEsc(l.label)}`);
+      });
+      // Android n'affiche pas le nom des liens : on les répète, lisibles, dans la note.
+      lines.push(`NOTE:${vcEsc(links.map(l => `${l.label} : ${l.url}`).join("\n"))}`);
+      if (photo) lines.push(`PHOTO;ENCODING=b;TYPE=${photo.type}:${photo.base64}`);
+      lines.push("END:VCARD");
+      return lines.map(fold).join("\r\n") + "\r\n";
+    }
 
     const SUPABASE_URL = "https://xswrejpkgqcffdizrvut.supabase.co";
     const SUPABASE_ANON_KEY = "sb_publishable_ttAdLhtxOSDna58bSYJp7g_GlamHlNm";
@@ -400,6 +528,9 @@
       localStorage.setItem(storeKey, key);
 
       const { card } = data;
+      // Date du dernier export sur ce téléphone, pour n'ajouter ensuite que les nouveaux abonnés à la liste.
+      const exportKey = "tapcard_export_" + slug, exportedAt = localStorage.getItem(exportKey) || "";
+      const fresh = data.phones.filter(p => new Date(p.consent_at) > new Date(exportedAt || 0));
       document.title = "Espace Pro • " + card.name;
       $("nav-actions").innerHTML = `<a href="${esc(cardUrl(slug))}" class="press text-sm bg-white border border-slate-200 px-4 py-2 rounded-full font-semibold shadow-sm">Voir ma carte</a>`;
       const dateFr = v => new Date(v).toLocaleDateString("fr-FR", { day: "numeric", month: "long", year: "numeric" });
@@ -422,10 +553,12 @@
               <input id="o-title" maxlength="60" required placeholder="-20 % ce week-end" class="${field}"></label>
             <label class="block text-sm font-semibold text-slate-700">Message
               <textarea id="o-body" maxlength="300" rows="3" required placeholder="Sur toute la boutique, samedi et dimanche." class="${field}"></textarea></label>
-            <label class="block text-sm font-semibold text-slate-700">Lien (facultatif, sinon votre carte)
+            <label class="block text-sm font-semibold text-slate-700">Page à ouvrir (laissez vide pour ouvrir votre carte)
               <input id="o-url" type="url" maxlength="500" placeholder="https://…" class="${field}"></label>
             <button id="o-send" class="press w-full bg-slate-900 text-white font-bold py-3.5 rounded-2xl" ${data.push ? "" : "disabled"}>
               <i class="fa-solid fa-bell mr-1" aria-hidden="true"></i> ${data.push ? `Notifier ${data.push} téléphone${data.push > 1 ? "s" : ""}` : "Aucun abonné aux notifications"}</button>
+            ${data.phones.length ? `<button type="button" id="o-list" class="press w-full bg-emerald-700 text-white font-bold py-3.5 rounded-2xl">
+              <i class="fa-brands fa-whatsapp mr-1" aria-hidden="true"></i> Envoyer à ma liste WhatsApp</button>` : ""}
             <p id="o-status" role="status" class="text-sm font-semibold"></p>
           </form>
         </section>
@@ -433,10 +566,22 @@
         <section class="${panel}">
           <div class="flex justify-between items-center gap-2">
             <h2 class="text-lg font-black text-slate-900">Abonnés WhatsApp (${data.phones.length})</h2>
-            ${data.phones.length ? `<button id="o-export" class="press text-sm font-semibold underline py-2">Exporter</button>` : ""}
           </div>
           ${data.phones.length
-            ? `<p class="text-sm text-slate-600 mt-1">Écrivez l'offre au-dessus, puis touchez « Envoyer » pour chaque personne. Pour envoyer à tous d'un coup : exportez, importez dans vos contacts, puis créez une liste de diffusion dans WhatsApp Business.</p>`
+            ? `<details class="mt-3 bg-slate-50 rounded-2xl p-4 text-sm text-slate-700" ${exportedAt ? "" : "open"}>
+                <summary class="font-bold text-slate-900 cursor-pointer">Préparer ma liste WhatsApp (une seule fois)</summary>
+                <ol class="list-decimal pl-5 mt-3 space-y-2">
+                  <li>Exportez vos abonnés, ouvrez le fichier et enregistrez les contacts.</li>
+                  <li>Dans WhatsApp Business, créez une diffusion avec ces contacts (256 personnes maximum par liste).</li>
+                  <li>Pour chaque offre : touchez « Envoyer à ma liste WhatsApp », choisissez votre liste, envoyez.</li>
+                </ol>
+                <p class="mt-3">Seuls les abonnés qui ont enregistré votre numéro reçoivent le message.</p>
+              </details>
+              <div class="flex gap-2 mt-3">
+                ${fresh.length && fresh.length < data.phones.length ? `<button data-export="new" class="press flex-1 bg-slate-900 text-white font-bold text-sm py-3 rounded-xl">Exporter nouveaux (${fresh.length})</button>` : ""}
+                <button data-export="all" class="press flex-1 bg-slate-100 text-slate-900 font-bold text-sm py-3 rounded-xl">Exporter tout (${data.phones.length})</button>
+              </div>
+              <h3 class="text-sm font-bold text-slate-900 mt-5">Écrire à une seule personne</h3>`
             : `<p class="text-sm text-slate-600 mt-1">Les visiteurs qui laissent leur numéro sur votre carte apparaîtront ici.</p>`}
           <ul id="o-phones" class="mt-3 divide-y divide-slate-100"></ul>
         </section>
@@ -449,6 +594,18 @@
         </section>` : ""}`;
 
       const values = () => ({ title: $("o-title").value.trim(), body: $("o-body").value.trim(), url: $("o-url").value.trim() });
+
+      const offerText = (v, name) => `${name ? `Bonjour ${name},\n` : ""}*${v.title}*\n${v.body}\n${v.url || cardUrl(slug)}\n\n${card.name}. Répondez STOP pour ne plus recevoir nos offres.`;
+
+      // Sans numéro, WhatsApp laisse choisir à qui envoyer : le gérant y choisit sa liste de diffusion.
+      if ($("o-list")) $("o-list").onclick = () => {
+        if (!$("offer-form").reportValidity()) return;
+        const text = offerText(values());
+        navigator.clipboard?.writeText(text).catch(() => {}); // Secours : il peut aussi coller le message.
+        window.open("https://wa.me/?text=" + encodeURIComponent(text), "_blank", "noopener");
+        $("o-status").className = "text-sm font-semibold text-slate-700";
+        $("o-status").textContent = "Dans WhatsApp, choisissez votre liste de diffusion puis envoyez. Le message est aussi copié : si la liste n'apparaît pas, ouvrez-la et collez.";
+      };
 
       $("offer-form").onsubmit = async e => {
         e.preventDefault();
@@ -478,7 +635,7 @@
         li.querySelector("[data-send]").onclick = e => {
           const v = values();
           if (!v.title || !v.body) { showToast("Écrivez d'abord le titre et le message de l'offre."); $("o-title").focus(); return; }
-          const text = `${p.name ? `Bonjour ${p.name},\n` : ""}*${v.title}*\n${v.body}\n${v.url || cardUrl(slug)}\n\n${card.name}. Répondez STOP pour ne plus recevoir nos offres.`;
+          const text = offerText(v, p.name);
           window.open(`https://wa.me/${p.phone}?text=${encodeURIComponent(text)}`, "_blank", "noopener");
           e.currentTarget.textContent = "Ouvert";
           e.currentTarget.classList.replace("bg-emerald-700", "bg-slate-500");
@@ -491,9 +648,10 @@
         $("o-phones").appendChild(li);
       });
 
-      if ($("o-export")) $("o-export").onclick = () => {
+      root.querySelectorAll("[data-export]").forEach(b => b.onclick = () => {
+        const list = b.dataset.export === "new" ? fresh : data.phones;
         const clean = s => s.replace(/[\r\n]+/g, " ").replace(/([\\,;])/g, "\\$1");
-        const vcf = data.phones.map(p => {
+        const vcf = list.map(p => {
           const n = clean(`${p.name || "+" + p.phone} (TAPCARD)`);
           return `BEGIN:VCARD\r\nVERSION:3.0\r\nN:;${n};;;\r\nFN:${n}\r\nTEL;TYPE=CELL:+${p.phone}\r\nEND:VCARD\r\n`;
         }).join("");
@@ -502,7 +660,9 @@
         a.download = "abonnes-tapcard.vcf";
         a.click();
         setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-      };
+        // Date du serveur (dernier inscrit), pas celle du téléphone qui peut être fausse.
+        localStorage.setItem(exportKey, data.phones[0].consent_at);
+      });
     }
 
     // ═══════════════ Images ═══════════════
